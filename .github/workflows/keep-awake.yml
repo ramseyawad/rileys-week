@@ -1,27 +1,33 @@
-# Pings the Supabase database every 3 days so the free project isn't paused for inactivity.
-# Uses no secrets: it calls the locked get_state function with a dummy key, which runs a
-# real database query and is then refused (no data is returned).
+# Keeps the free Supabase project from being paused for inactivity.
+# With the SYNC_KEY repo secret set, it does a real read and a tiny write
+# (a "keepalive" timestamp the app ignores). Without it, it falls back to a
+# refused dummy call, which Supabase doesn't count as enough activity.
 name: Keep database awake
 on:
   schedule:
-    - cron: "17 6 */3 * *"
+    - cron: "17 6 * * *"
   workflow_dispatch:
 jobs:
   ping:
     runs-on: ubuntu-latest
     steps:
       - name: Ping Supabase
+        env:
+          SYNC_KEY: ${{ secrets.SYNC_KEY }}
         run: |
-          # Try up to 5 times, 2 minutes apart, so a brief Supabase/Cloudflare blip doesn't count as a failure.
+          URL="https://pucxrsdndgnozocrphyu.supabase.co/rest/v1/rpc"
+          H1="apikey: sb_publishable_iVdi0TqgVxXCJaOJa3xYdA_DDQ6QuEd"
+          if [ -n "$SYNC_KEY" ]; then
+            BODY="{\"k\":\"$SYNC_KEY\",\"patch\":{\"keepalive\":{\"v\":\"$(date -u +%FT%TZ)\",\"t\":$(date +%s%3N)}}}"
+            OK="200"; FN="set_state"
+          else
+            echo "::warning::SYNC_KEY secret not set - using a dummy ping that may not stop pausing"
+            BODY='{"k":"keep-awake"}'; OK="400"; FN="get_state"
+          fi
           for attempt in 1 2 3 4 5; do
-            code=$(curl -s -o /dev/null -w "%{http_code}" -m 30 -X POST \
-              "https://pucxrsdndgnozocrphyu.supabase.co/rest/v1/rpc/get_state" \
-              -H "apikey: sb_publishable_iVdi0TqgVxXCJaOJa3xYdA_DDQ6QuEd" \
-              -H "Content-Type: application/json" \
-              -d '{"k":"keep-awake"}')
+            code=$(curl -s -o /dev/null -w "%{http_code}" -m 30 -X POST "$URL/$FN" -H "$H1" -H "Content-Type: application/json" -d "$BODY")
             echo "Attempt $attempt: Supabase answered HTTP $code"
-            # 400 = database ran the query and refused the dummy key (healthy).
-            if [ "$code" = "400" ] || [ "$code" = "200" ]; then exit 0; fi
+            if [ "$code" = "$OK" ]; then exit 0; fi
             [ $attempt -lt 5 ] && sleep 120
           done
           echo "Still failing after 5 tries - the project may be paused."
