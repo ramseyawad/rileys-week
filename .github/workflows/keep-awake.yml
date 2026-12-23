@@ -1,7 +1,7 @@
 # Keeps the free Supabase project from being paused for inactivity.
-# With the SYNC_KEY repo secret set, it does a real read and a tiny write
-# (a "keepalive" timestamp the app ignores). Without it, it falls back to a
-# refused dummy call, which Supabase doesn't count as enough activity.
+# Makes a real read + small write every day on a separate "keepalive" row.
+# That row has its own public key and holds nothing but a timestamp, so no
+# secret is needed and Riley's own data is never touched.
 name: Keep database awake
 on:
   schedule:
@@ -12,22 +12,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Ping Supabase
-        env:
-          SYNC_KEY: ${{ secrets.SYNC_KEY }}
         run: |
-          URL="https://pucxrsdndgnozocrphyu.supabase.co/rest/v1/rpc"
-          H1="apikey: sb_publishable_iVdi0TqgVxXCJaOJa3xYdA_DDQ6QuEd"
-          if [ -n "$SYNC_KEY" ]; then
-            BODY="{\"k\":\"$SYNC_KEY\",\"patch\":{\"keepalive\":{\"v\":\"$(date -u +%FT%TZ)\",\"t\":$(date +%s%3N)}}}"
-            OK="200"; FN="set_state"
-          else
-            echo "::warning::SYNC_KEY secret not set - using a dummy ping that may not stop pausing"
-            BODY='{"k":"keep-awake"}'; OK="400"; FN="get_state"
-          fi
+          URL="https://pucxrsdndgnozocrphyu.supabase.co/rest/v1/rpc/set_state"
           for attempt in 1 2 3 4 5; do
-            code=$(curl -s -o /dev/null -w "%{http_code}" -m 30 -X POST "$URL/$FN" -H "$H1" -H "Content-Type: application/json" -d "$BODY")
+            BODY="{\"k\":\"rileys-week-keepalive\",\"patch\":{\"last_ping\":{\"v\":\"$(date -u +%FT%TZ)\",\"t\":$(date +%s%3N)}}}"
+            code=$(curl -s -o /dev/null -w "%{http_code}" -m 30 -X POST "$URL" \
+              -H "apikey: sb_publishable_iVdi0TqgVxXCJaOJa3xYdA_DDQ6QuEd" \
+              -H "Content-Type: application/json" -d "$BODY")
             echo "Attempt $attempt: Supabase answered HTTP $code"
-            if [ "$code" = "$OK" ]; then exit 0; fi
+            if [ "$code" = "200" ]; then exit 0; fi
             [ $attempt -lt 5 ] && sleep 120
           done
           echo "Still failing after 5 tries - the project may be paused."
